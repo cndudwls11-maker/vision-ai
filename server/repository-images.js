@@ -180,7 +180,7 @@ function readRepositoryImages(options = {}) {
   if (images.length === 0) {
     return { available: false, count: 0, reason: FAILURE_REASONS.no_readable_images };
   }
-  return { available: true, count: images.length, images };
+  return { available: true, count: images.length, images, commit };
 }
 
 function readRepositoryImage(id, options = {}) {

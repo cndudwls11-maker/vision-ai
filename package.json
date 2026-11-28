@@ -4,10 +4,12 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "start": "node server/server.js"
+    "start": "node --watch server/server.js"
   },
   "engines": {
     "node": ">=22.9.0"
   },
-  "dependencies": {}
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  }
 }

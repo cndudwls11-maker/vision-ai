@@ -203,4 +203,4 @@ function readRepositoryImage(id, options = {}) {
   }
 }
 
-module.exports = { readRepositoryImages, readRepositoryImage, parseCsv, DEFAULT_ROOT };
+module.exports = { readRepositoryImages, readRepositoryImage, parseCsv, getFailureReason, FAILURE_REASONS, MANIFEST, PNG_SIGNATURE, DEFAULT_ROOT };

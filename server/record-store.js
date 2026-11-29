@@ -521,4 +521,4 @@ function createRecordStore(options = {}) {
   };
 }
 
-module.exports = { createRecordStore, RecordValidationError, RUNTIME_ROOT, RECORDS_PATH, IMAGES_ROOT };
+module.exports = { createRecordStore, RecordValidationError, appendRepositorySource, RUNTIME_ROOT, RECORDS_PATH, IMAGES_ROOT };

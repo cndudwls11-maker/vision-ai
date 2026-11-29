@@ -1,6 +1,6 @@
 'use strict';
 
-const { RecordValidationError } = require('./record-store');
+const { RecordValidationError, appendRepositorySource } = require('./record-store');
 
 const NOT_FOUND = { success: false, status: 'error', error_code: 'NOT_FOUND', error: '기록을 찾지 못했습니다. 목록에서 다시 골라 주세요.' };
 
@@ -162,6 +162,42 @@ function createLocalStorage({ recordStore, notebooklmMode }) {
   };
 }
 
+// 저장소 스위치가 live일 때의 저장소입니다. createLocalStorage와 같은 동작 이름으로 call(action, payload)를 받아
+// 같은 이름 그대로 Apps Script 코드에 보내고(requestGas), 답(또는 requestGas가 만든 실패 답)을 그대로 돌려줍니다.
+// requestGas는 server.js가 내보낸 함수를 받아 씁니다.
+const GAS_STORAGE_ACTIONS = new Set([
+  'create_record', 'update_record', 'get_records', 'get_record',
+  'save_evidence_check', 'save_review', 'save_action', 'analyze_gemini', 'reconcile_job', 'get_image'
+]);
+
+// 사건 등록 본문을 Apps Script 코드의 create_record 항목(request_id, location, category, memo, images)으로 바꿉니다.
+// 저장소 사진은 서버가 읽어 둔 base64를 같은 모양의 images로 바꾸고, 메모 끝에 내 컴퓨터 저장소와 같은 출처 줄을 붙입니다.
+function toGasCreatePayload(payload) {
+  const { repositoryImages, repository_image_ids: repositoryImageIds, images, ...rest } = payload;
+  if (repositoryImages && Array.isArray(repositoryImages.items)) {
+    const items = repositoryImages.items;
+    return {
+      ...rest,
+      memo: appendRepositorySource(typeof rest.memo === 'string' ? rest.memo : '', items, repositoryImages.commit),
+      images: items.map((image) => ({ base64: image.base64, mimeType: 'image/png', filename: `${image.id}.png` }))
+    };
+  }
+  return { ...rest, images };
+}
+
+function createGasStorage({ requestGas, gasUrl }) {
+  return {
+    mode: 'live',
+    async call(action, payload = {}) {
+      if (!GAS_STORAGE_ACTIONS.has(action)) {
+        return { success: false, error_code: 'BAD_REQUEST', error: `알 수 없는 저장소 동작입니다: ${action}` };
+      }
+      const body = action === 'create_record' ? toGasCreatePayload(payload) : payload;
+      return requestGas(gasUrl, { ...body, action });
+    }
+  };
+}
+
 // 저장소 답을 데이터 주소의 HTTP 상태 번호로 바꿉니다.
 function httpStatusFor(result, successStatus = 200) {
   if (result.success) return successStatus;
@@ -173,4 +209,4 @@ function httpStatusFor(result, successStatus = 200) {
   return 500;
 }
 
-module.exports = { createLocalStorage, httpStatusFor };
+module.exports = { createLocalStorage, createGasStorage, toGasCreatePayload, httpStatusFor };

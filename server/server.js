@@ -9,8 +9,181 @@ const { loadLocalConfig, LocalConfigError, describeModes } = require('./local-co
 const { readRepositoryImages, readRepositoryImage } = require('./repository-images');
 const { createRecordStore, RecordValidationError } = require('./record-store');
 const { createJobQueue } = require('./job-queue');
-const { createLocalStorage, httpStatusFor } = require('./storage');
+const { createLocalStorage, createGasStorage, httpStatusFor } = require('./storage');
 const { createNotebookLMConnection } = require('./notebooklm-connection');
+const { createImageCache, checkImage } = require('./image-cache');
+const { createTeachableStore, createTeachableRoutes, resolveTmRoot } = require('./teachable');
+const { createTeachableCatalog } = require('./teachable-catalog');
+
+// ---------------------------------------------------------------------------
+// Apps Script(GAS) 웹앱 호출: requestGas
+// 서버가 켜지지 않아도 다른 파일(npm run gas:init 같은 명령)이 require로 불러 쓸 수 있게 이 파일 맨 위에 두고 내보낸다.
+// 아래 module.exports 뒤의 return은 이 파일을 다른 파일이 require했을 때 서버 시작 코드를 건너뛰게 한다.
+// ---------------------------------------------------------------------------
+const GAS_REQUEST_TIMEOUT_MS = 120 * 1000;
+const GAS_LONG_REQUEST_TIMEOUT_MS = 300 * 1000;
+// 동작별 제한 시간. 표에 없는 동작은 GAS_REQUEST_TIMEOUT_MS를 씁니다.
+const GAS_ACTION_TIMEOUT_MS = Object.freeze({
+  create_record: GAS_LONG_REQUEST_TIMEOUT_MS,
+  analyze_gemini: GAS_LONG_REQUEST_TIMEOUT_MS
+});
+
+function gasTimeoutFor(action) {
+  return GAS_ACTION_TIMEOUT_MS[action] || GAS_REQUEST_TIMEOUT_MS;
+}
+
+const GAS_REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+// 요청을 보내기 전(접속 단계)에 실패한 경우의 원인 코드. Apps Script 코드가 실행되지 않았습니다.
+const GAS_CONNECT_FAILURE_CODES = new Set([
+  'ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT',
+  'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_UNTRUSTED', 'CERT_SIGNATURE_FAILURE',
+  'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+  'SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'ERR_TLS_CERT_ALTNAME_INVALID'
+]);
+const GAS_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+const GAS_URL_INVALID_MESSAGE = '설정 파일의 GAS_WEBAPP_URL이 GAS 웹 앱 주소 형식이 아닙니다. GAS 배포에서 받은 https://…/exec 주소를 넣고 로컬 서버를 다시 시작하세요.';
+const GAS_LOGIN_REQUIRED_MESSAGE = "GAS 웹 앱이 Google 로그인을 요구합니다. Apps Script에서 웹 앱 배포 액세스를 '모든 사용자'로 바꾸고 /exec 주소를 쓰세요.";
+const GAS_LOCK_TIMEOUT_MESSAGE = '다른 저장이 끝나기를 기다리다 시간이 지났습니다. 잠시 뒤 다시 요청하세요(LOCK_TIMEOUT).';
+
+// 실패 답. status가 "interrupted"이면 interrupted: true를 함께 둡니다(Apps Script 코드가 이미 실행했을 수 있음).
+function gasFailure(status, errorCode, message) {
+  return { success: false, status, error_code: errorCode, error: message, ...(status === 'interrupted' ? { interrupted: true } : {}) };
+}
+
+// 주소는 https만 받습니다. 127.0.0.1·localhost 시험 서버만 http를 허용합니다.
+function isAllowedGasUrl(gasUrl) {
+  let url;
+  try { url = new URL(gasUrl); } catch { return false; }
+  if (url.protocol === 'https:') return true;
+  return url.protocol === 'http:' && GAS_LOOPBACK_HOSTS.has(url.hostname);
+}
+
+function isGoogleLoginUrl(href) {
+  try { return new URL(href).hostname === 'accounts.google.com'; } catch { return false; }
+}
+
+function looksLikeGoogleLoginPage(text) {
+  return /accounts\.google\.com\/(?:v3\/)?(?:ServiceLogin|signin)/i.test(text);
+}
+
+// fetch 오류의 원인 코드. localhost처럼 주소가 여러 개면 첫 코드를 씁니다.
+function gasCauseCode(error) {
+  const cause = error && error.cause;
+  if (!cause) return undefined;
+  if (cause.code) return cause.code;
+  if (Array.isArray(cause.errors)) {
+    const found = cause.errors.find((item) => item && item.code);
+    return found ? found.code : undefined;
+  }
+  return undefined;
+}
+
+function isGasTimeoutError(error) {
+  return Boolean(error) && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
+function gasTimeoutFailure(timeoutMs) {
+  return gasFailure('interrupted', 'NETWORK_TIMEOUT', `GAS 응답이 ${Math.round(timeoutMs / 1000)}초 안에 오지 않았습니다. 요청이 이미 처리됐을 수 있으니 기록을 확인한 뒤 다시 시도해 주세요.`);
+}
+
+// Apps Script 웹앱에 POST하고 답을 {success, status, error_code, error} 모양으로 돌려줍니다. 던지지 않습니다.
+// 웹앱은 POST를 처리한 뒤 이동(301·302·303·307·308)으로 결과 주소를 알려 주므로, 이동은 직접 따라가 결과 주소를 GET으로 받습니다.
+// 이동을 받은 뒤의 실패와 시간 초과는 Apps Script 코드가 이미 실행했을 수 있어 status "interrupted"로 둡니다.
+// 오류 문장에는 웹앱 주소를 넣지 않습니다.
+async function requestGas(gasUrl, body, timeoutMs = gasTimeoutFor(body && body.action)) {
+  if (!isAllowedGasUrl(gasUrl)) return gasFailure('setup_required', 'GAS_URL_INVALID', GAS_URL_INVALID_MESSAGE);
+  const signal = AbortSignal.timeout(timeoutMs);
+  let response;
+  try {
+    response = await fetch(gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'manual',
+      signal
+    });
+  } catch (error) {
+    if (isGasTimeoutError(error)) return gasTimeoutFailure(timeoutMs);
+    const causeCode = gasCauseCode(error);
+    if (causeCode === 'ERR_INVALID_URL' || (error instanceof TypeError && /Invalid URL|Failed to parse URL/i.test(String(error.message)))) {
+      return gasFailure('setup_required', 'GAS_URL_INVALID', GAS_URL_INVALID_MESSAGE);
+    }
+    if (GAS_CONNECT_FAILURE_CODES.has(causeCode)) {
+      return gasFailure('error', 'GAS_UNREACHABLE', `GAS 웹 앱에 연결하지 못했습니다(${causeCode}). 네트워크와 설정 파일의 GAS_WEBAPP_URL을 확인해 주세요.`);
+    }
+    return gasFailure('interrupted', 'NETWORK_TIMEOUT', `GAS 요청 중 연결이 끊겼습니다(${String(error.message || error)}${causeCode ? `, ${causeCode}` : ''}). 요청이 처리됐는지 알 수 없으니 기록을 확인한 뒤 다시 시도해 주세요.`);
+  }
+
+  if (GAS_REDIRECT_STATUSES.has(response.status)) {
+    const location = response.headers.get('location');
+    try { await response.arrayBuffer(); } catch { /* 이동 응답의 본문은 쓰지 않습니다. */ }
+    if (!location) {
+      return gasFailure('interrupted', 'GAS_HTTP_ERROR', `GAS 웹 앱이 결과 주소 없이 HTTP ${response.status}를 돌려주었습니다. 요청이 이미 처리됐을 수 있으니 기록을 확인한 뒤 다시 시도해 주세요.`);
+    }
+    let resultUrl;
+    try { resultUrl = new URL(location, gasUrl).href; } catch { resultUrl = ''; }
+    if (!resultUrl || isGoogleLoginUrl(resultUrl)) return gasFailure('setup_required', 'GAS_AUTH_REQUIRED', GAS_LOGIN_REQUIRED_MESSAGE);
+    let result;
+    try {
+      result = await fetch(resultUrl, { method: 'GET', redirect: 'follow', signal });
+    } catch (error) {
+      if (isGasTimeoutError(error)) return gasTimeoutFailure(timeoutMs);
+      const causeCode = gasCauseCode(error);
+      return gasFailure('interrupted', 'NETWORK_TIMEOUT', `GAS가 요청을 처리했지만 결과를 받아 오지 못했습니다${causeCode ? `(${causeCode})` : ''}. 기록을 확인한 뒤 다시 시도해 주세요.`);
+    }
+    return readGasResult(result, true);
+  }
+  return readGasResult(response, false);
+}
+
+// 웹앱의 답을 읽습니다. afterRedirect이면 HTTP 오류·JSON이 아닌 답을 모두 "interrupted"로 둡니다.
+async function readGasResult(response, afterRedirect) {
+  let text;
+  try {
+    text = await response.text();
+  } catch (error) {
+    return gasFailure('interrupted', 'NETWORK_TIMEOUT', `GAS 응답을 읽지 못했습니다(${String(error.message || error)}). 요청이 처리됐는지 알 수 없으니 기록을 확인한 뒤 다시 시도해 주세요.`);
+  }
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  const kind = contentType.split(';')[0].trim();
+
+  if (isGoogleLoginUrl(response.url) || (contentType.includes('html') && looksLikeGoogleLoginPage(text))) {
+    return gasFailure('setup_required', 'GAS_AUTH_REQUIRED', GAS_LOGIN_REQUIRED_MESSAGE);
+  }
+  if (response.status === 401 || response.status === 403) {
+    return gasFailure('setup_required', 'GAS_AUTH_REQUIRED', `GAS 웹 앱이 요청을 거부했습니다(HTTP ${response.status}). 첫 권한 승인 전이면 npm.cmd run gas:open으로 웹앱 주소를 열어 허용하세요. 승인했는데도 같으면 Apps Script 배포 관리에서 액세스가 '모든 사용자'인지 보고 /exec 주소를 쓰세요.`);
+  }
+  if (response.status === 404) {
+    return gasFailure('setup_required', 'GAS_URL_INVALID', 'GAS 웹 앱을 찾지 못했습니다(HTTP 404). 설정 파일의 GAS_WEBAPP_URL과 배포가 활성 상태인지 확인해 주세요.');
+  }
+  if (response.status === 429) {
+    return gasFailure('error', 'RATE_LIMIT_EXCEEDED', 'GAS 웹 앱이 요청이 너무 많다며 거부했습니다(HTTP 429). 잠시 후 다시 시도해 주세요.');
+  }
+  if (!response.ok) {
+    // 5xx와 이동 뒤의 오류는 Apps Script 코드가 실행됐을 수 있습니다.
+    return gasFailure(afterRedirect || response.status >= 500 ? 'interrupted' : 'error', 'GAS_HTTP_ERROR', `GAS 웹 앱이 HTTP ${response.status} 오류를 돌려주었습니다. 기록을 확인한 뒤 다시 시도해 주세요.`);
+  }
+  if (contentType.includes('html')) {
+    return gasFailure('interrupted', 'GAS_NON_JSON_RESPONSE', `GAS 웹 앱이 JSON이 아닌 응답(${kind})을 돌려주었습니다. 배포 상태와 Apps Script 실행 기록을 확인해 주세요.`);
+  }
+  let result;
+  try {
+    result = JSON.parse(text);
+  } catch {
+    return gasFailure('interrupted', 'GAS_NON_JSON_RESPONSE', `GAS 웹 앱의 응답이 올바른 JSON이 아닙니다(${kind || 'content-type 없음'}). 기록을 확인한 뒤 다시 시도해 주세요.`);
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return gasFailure('interrupted', 'GAS_NON_JSON_RESPONSE', `GAS 웹 앱의 응답이 올바른 JSON이 아닙니다(${kind || 'content-type 없음'}). 기록을 확인한 뒤 다시 시도해 주세요.`);
+  }
+  // 영어 원문으로 오는 잠금 시간 초과는 한국어 안내로 바꿉니다. error_code는 그대로 둡니다.
+  if (result.success === false && result.error_code === 'LOCK_TIMEOUT') return { ...result, error: GAS_LOCK_TIMEOUT_MESSAGE };
+  return result;
+}
+
+module.exports = { requestGas, gasTimeoutFor, GAS_REQUEST_TIMEOUT_MS, GAS_ACTION_TIMEOUT_MS };
+// 다른 파일이 require로 불러 쓸 때는 서버를 켜지 않습니다. 이 아래는 서버 시작 코드입니다.
+if (require.main !== module) return;
 
 let localConfig;
 try {
@@ -31,7 +204,8 @@ const geminiMode = localConfig.settings.GEMINI_MODE;
 const notebooklmMode = localConfig.settings.NOTEBOOKLM_MODE;
 const gasConfigured = Boolean(localConfig.settings.GAS_WEBAPP_URL.trim());
 const integrationModes = { storage: storageMode, gemini: geminiMode, notebooklm: notebooklmMode };
-const integrationStatus = describeModes(integrationModes);
+// 서버를 켠 뒤 Gemini가 live이면 GAS에서 판독 모델을 물어 모델을 붙인 줄로 바꿉니다.
+let integrationStatus = describeModes(integrationModes);
 const SETUP_REQUIRED_RESPONSE = {
   error: 'Google 시트에 연결할 GAS 웹 앱 주소가 설정되지 않았습니다. 설정 파일(config/local-connection.json)의 GAS_WEBAPP_URL에 GAS 웹 앱의 /exec 주소를 넣고 로컬 서버를 다시 시작하세요. GAS 없이 시험하려면 STORAGE_MODE를 mock으로 둡니다.',
   error_code: 'SETUP_REQUIRED',
@@ -54,7 +228,15 @@ if (repositoryImages.available) {
 }
 
 const recordStore = createRecordStore();
-const storage = createLocalStorage({ recordStore, notebooklmMode });
+// 모델 학습 자료는 설정 키 VISION_TM_ROOT 폴더(비어 있으면 runtime/teachable)에 저장하고 /api/tm/ 주소로 돌려줍니다.
+const teachableCatalog = createTeachableCatalog();
+const teachableStore = createTeachableStore({ root: resolveTmRoot(localConfig.settings.VISION_TM_ROOT), catalog: teachableCatalog });
+const handleTeachable = createTeachableRoutes({ store: teachableStore, catalog: teachableCatalog, readJsonBody });
+// 저장소 스위치 하나로 고릅니다. live는 같은 동작 이름 그대로 Apps Script 코드에 보내고, mock은 이 PC 파일을 씁니다.
+// mock이면 GAS_WEBAPP_URL에 값이 있어도 Apps Script 코드를 부르지 않습니다.
+const storage = storageMode === 'live'
+  ? createGasStorage({ requestGas, gasUrl: localConfig.settings.GAS_WEBAPP_URL.trim() })
+  : createLocalStorage({ recordStore, notebooklmMode });
 
 // 상세 답의 evidence_by_standard는 저장소 답에 넣지 않고, 끝난 기준 확인 작업 결과와 저장소의 최신 결과로 채웁니다.
 function evidenceByStandard(recordId, latest) {
@@ -86,6 +268,53 @@ function evidenceByStandard(recordId, latest) {
   }
   if (latest && latest.standard_id) byStandard[latest.standard_id] = latest;
   return byStandard;
+}
+
+// 저장소 스위치가 live일 때 사건 사진을 Google Drive에서 받아 보여 줍니다.
+// 사건의 Drive 파일 ID로 저장해 둔 사진(runtime/image-cache)을 먼저 찾고, 없으면 저장소 동작 get_image로 받아 JPG·PNG, 2MB 이하일 때만
+// 보여 주며 저장해 둡니다. 저장이 실패해도 사진은 보여 줍니다.
+const imageCache = createImageCache();
+const driveFileIdsByRecord = new Map();
+
+async function serveDriveImage(recordId, indexText, response, sendJson) {
+  const photoNotFound = () => sendJson({ error: '사진을 찾지 못했습니다.' }, 404);
+  const index = /^(0|[1-9]\d*)$/.test(indexText) ? Number(indexText) : NaN;
+  let fileIds = driveFileIdsByRecord.get(recordId);
+  if (!fileIds) {
+    const detail = await storage.call('get_record', { record_id: recordId });
+    if (!detail.success) {
+      sendJson({ error: detail.error }, httpStatusFor(detail));
+      return;
+    }
+    fileIds = Array.isArray(detail.record.drive_file_ids) ? detail.record.drive_file_ids.map(String) : [];
+    driveFileIdsByRecord.set(recordId, fileIds);
+  }
+  if (!Number.isSafeInteger(index) || index >= fileIds.length) {
+    photoNotFound();
+    return;
+  }
+  const fileId = fileIds[index];
+  let image = imageCache.read(recordId, index, fileId);
+  if (!image) {
+    const answer = await storage.call('get_image', { record_id: recordId, index });
+    if (!answer.success) {
+      if (answer.error_code === 'NOT_FOUND') photoNotFound();
+      else sendJson({ error: answer.error }, httpStatusFor(answer));
+      return;
+    }
+    image = checkImage(Buffer.from(String(answer.base64 || ''), 'base64'));
+    if (!image) {
+      sendJson({ error: '받은 사진이 JPG나 PNG가 아니거나 2MB보다 커서 보여 줄 수 없습니다.' }, 502);
+      return;
+    }
+    imageCache.write(recordId, index, fileId, image.data);
+  }
+  response.writeHead(200, {
+    'Content-Type': image.mimeType,
+    'Content-Length': image.data.length,
+    'Cache-Control': 'no-store'
+  });
+  response.end(image.data);
 }
 
 // 요청 본문(JSON 객체)을 읽어 callback(오류, 데이터)로 넘깁니다. 오류에는 statusCode가 붙어 있습니다.
@@ -128,7 +357,8 @@ function callStorage(sendJson, action, payload, onSuccess) {
   storage.call(action, payload)
     .then((result) => {
       if (!result.success) {
-        sendJson({ error: result.error, ...(result.error_code === 'SETUP_REQUIRED' ? { error_code: result.error_code, status: result.status } : {}) }, httpStatusFor(result));
+        // 설정이 필요한 오류(SETUP_REQUIRED, GAS_AUTH_REQUIRED, GAS_URL_INVALID)는 화면이 알아보도록 코드와 status를 함께 보냅니다.
+        sendJson({ error: result.error, ...(result.status === 'setup_required' || result.error_code === 'SETUP_REQUIRED' ? { error_code: result.error_code, status: result.status } : {}) }, httpStatusFor(result));
         return;
       }
       onSuccess(result);
@@ -372,6 +602,11 @@ const server = http.createServer((request, response) => {
 
     const recordImageMatch = pathname.match(/^\/api\/records\/([^/]+)\/images\/([^/]+)$/);
     if (recordImageMatch && request.method === 'GET') {
+      if (storageMode === 'live') {
+        serveDriveImage(recordImageMatch[1], recordImageMatch[2], response, sendJson)
+          .catch((error) => sendJson({ error: error.message }, 500));
+        return;
+      }
       try {
         const index = /^(0|[1-9]\d*)$/.test(recordImageMatch[2]) ? Number(recordImageMatch[2]) : NaN;
         const image = recordStore.findImage(recordImageMatch[1], index);
@@ -498,6 +733,8 @@ const server = http.createServer((request, response) => {
       return;
     }
 
+    if (handleTeachable(pathname, request, sendJson, response)) return;
+
     sendJson({ error: '없는 데이터 주소입니다.' }, 404);
     return;
   }
@@ -540,6 +777,21 @@ server.listen(8765, '127.0.0.1', () => {
   console.log(notebooklmMode === 'live' && !notebooklmConnection.executableFound
     ? `${integrationStatus}(실행 파일을 찾지 못함: notebooklm-mcp를 설치하거나 NOTEBOOKLM_MCP_COMMAND를 지정)`
     : integrationStatus);
+  if (storageMode === 'live' && gasConfigured) {
+    // 끝나지 않았던 작업을 저장된 결과와 맞춰 봅니다.
+    jobQueue.reconcileInterrupted().catch((error) => console.error(`작업 맞춰 보기를 마치지 못했습니다: ${error.message}`));
+  }
+  if (geminiMode === 'live') {
+    // 판독 모델은 GAS 스크립트 속성이 정하므로 gemini_settings로 물어 연동 상태 줄에 붙입니다. 묻지 못해도 서버는 켜 둡니다.
+    requestGas(localConfig.settings.GAS_WEBAPP_URL.trim(), { action: 'gemini_settings' }).then((answer) => {
+      if (answer.success && answer.model) {
+        integrationStatus = describeModes(integrationModes, answer.model);
+        console.log(integrationStatus);
+      } else {
+        console.warn(`Gemini 판독 모델을 GAS에서 확인하지 못했습니다: ${answer.error || '알 수 없는 오류'}`);
+      }
+    }).catch((error) => console.warn(`Gemini 판독 모델을 GAS에서 확인하지 못했습니다: ${error.message}`));
+  }
 });
 
 async function closeNotebookLM() {

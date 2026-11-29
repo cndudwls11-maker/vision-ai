@@ -470,8 +470,8 @@ function renderConnection() {
     } else if (successNotice) {
       notice.textContent = successNotice;
       notice.className = 'notice-line success';
-    } else if (state.integrationStatus && ['storage', 'gemini', 'notebooklm'].some((key) => state.integrationModes[key] !== 'live')) {
-      // 연동 상태는 셋 중 live가 아닌 것이 하나라도 있을 때만 세 칸으로 나눠 보여 줍니다.
+    } else if (state.integrationStatus) {
+      // 연동 상태는 세 칸으로 나눠 늘 보여 줍니다(문서 기준은 live가 아닌 것이 있을 때만이지만 사용자 부탁으로 live일 때도 보여 줍니다).
       const modes = state.integrationModes;
       const label = (mode) => (mode === 'off' ? '꺼짐' : mode);
       const texts = [
@@ -2745,6 +2745,7 @@ function renderRecordForm() {
 function render() {
   const screen = currentScreen();
   const isModels = screen === 'models';
+  const isTraining = screen === 'training';
   const isRecords = screen === 'records';
   const isRecordNew = screen === 'records/new';
   const isRecordEdit = currentRecordId() !== null && screen.endsWith('/edit');
@@ -2771,6 +2772,7 @@ function render() {
     </header>
     <main class="page">
       ${isModels ? '<nav class="breadcrumb"><a href="#dashboard">← 홈으로</a><span aria-current="page">확인 기준</span></nav>' : ''}
+      ${isTraining ? '<nav class="breadcrumb"><a href="#dashboard">← 홈으로</a><span aria-current="page">모델 학습</span></nav>' : ''}
       ${isRecords ? '<nav class="breadcrumb"><a href="#dashboard">← 홈으로</a><span aria-current="page">사건 목록</span></nav>' : ''}
       ${isRecordNew ? '<nav class="breadcrumb"><a href="#records">← 사건 목록</a><span aria-current="page">현장 사건 등록</span></nav>' : ''}
       ${isRecordDetail ? '<nav class="breadcrumb"><a href="#records">← 사건 목록</a><span aria-current="page">사건 상세</span></nav>' : ''}
@@ -2831,6 +2833,8 @@ function render() {
           <div class="record-edit-section"></div>
         ` : isRecordDetail ? `
           <div class="record-detail-section"></div>
+        ` : isTraining ? `
+          <div class="training-section"></div>
         ` : isModels ? `
           <div class="page-heading">
             <div>
@@ -2848,6 +2852,7 @@ function render() {
             <div class="heading-actions">
               <a class="home-button" href="#records/new">사진 등록</a>
               <a class="home-button" href="#records">전체 사건</a>
+              <a class="home-button" href="#training">모델 학습</a>
             </div>
           </div>
           <div class="review-filter">
@@ -2874,13 +2879,14 @@ function render() {
   app.querySelector('#request-notifications-toggle').addEventListener('click', () => setNotificationsOpen(!notificationsOpen));
   app.querySelector('.notification-close').addEventListener('click', () => setNotificationsOpen(false, true));
   if (isModels) renderStandardsTable();
+  if (isTraining) renderTrainingScreen(app.querySelector('.training-section'));
   if (isRecords) renderRecordsTable();
   if (isRecordNew) renderRecordForm();
   if (isRecordDetail) renderRecordDetail();
   if (isRecordEdit) renderRecordEdit();
   if (isRecordReview) renderRecordReview();
   if (isRecordAction) renderRecordAction();
-  if (!isModels && !isRecords && !isRecordNew && !isRecordDetail && !isRecordEdit && !isRecordReview && !isRecordAction) {
+  if (!isModels && !isTraining && !isRecords && !isRecordNew && !isRecordDetail && !isRecordEdit && !isRecordReview && !isRecordAction) {
     renderReviewFilter();
     renderReviewCards();
     renderRecentRecords();
@@ -2954,7 +2960,7 @@ window.addEventListener('hashchange', () => {
 });
 
 const initialScreen = currentScreen();
-if (!['dashboard', 'models', 'records', 'records/new'].includes(initialScreen) && !currentRecordId()) {
+if (!['dashboard', 'models', 'training', 'records', 'records/new'].includes(initialScreen) && !currentRecordId()) {
   window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#dashboard`);
 }
 document.body.dataset.screen = currentScreen();

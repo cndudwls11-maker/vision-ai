@@ -4,12 +4,27 @@
   "private": true,
   "type": "commonjs",
   "scripts": {
-    "start": "node --watch server/server.js"
+    "start": "node --watch server/server.js",
+    "gas:login": "npx --yes @google/clasp@3.4.1 login",
+    "gas:create": "node scripts/gas-clasp.cjs create",
+    "gas:push": "npx --yes @google/clasp@3.4.1 push --force",
+    "gas:deploy": "node scripts/gas-clasp.cjs deploy",
+    "gas:redeploy": "node scripts/gas-clasp.cjs redeploy",
+    "gas:open": "node scripts/gas-clasp.cjs open",
+    "gas:editor": "npx --yes @google/clasp@3.4.1 open-script",
+    "gas:init": "node scripts/gas-init.cjs",
+    "setup:tm": "node scripts/setup-tm.cjs"
   },
   "engines": {
     "node": ">=22.9.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2"
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@teachablemachine/image": "0.8.5",
+    "@tensorflow/tfjs": "1.3.1",
+    "esbuild": "0.25.10"
+  },
+  "overrides": {
+    "node-fetch": "2.7.0"
   }
 }

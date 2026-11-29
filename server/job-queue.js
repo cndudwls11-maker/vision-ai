@@ -10,6 +10,11 @@ function createJobQueue({ getStandard, mode, settings = {}, recordStore, storage
   const pending = [];
   let processing = false;
 
+  // 저장소 스위치가 live이면 같은 request_id의 저장 결과를 Apps Script 코드에 물어야 해서(reconcile_job) 시작 때는 먼저 중단으로 두고,
+  // reconcileInterrupted()가 저장된 것이 있는 작업만 완료로 바꿉니다.
+  const live = storage.mode === 'live';
+  const toReconcile = [];
+
   fs.mkdirSync(jobsDir, { recursive: true });
   function saveJob(job) {
     const target = path.join(jobsDir, `${job.job_id}.json`);
@@ -28,9 +33,10 @@ function createJobQueue({ getStandard, mode, settings = {}, recordStore, storage
     if (!job.job_type) job.job_type = 'evidence_check';
     if (job.status === 'queued' || job.status === 'running') {
       // 판독 작업은 같은 request_id의 사진 설명, 기준 확인 작업은 같은 request_id의 기준 확인 결과가 저장돼 있으면 완료입니다.
-      const saved = job.job_type === 'analyze'
+      const wasRunning = job.status === 'running';
+      const saved = live ? null : job.job_type === 'analyze'
         ? recordStore.findDraft(job.record_id, job.request_id)
-        : job.status === 'running' && recordStore.findEvidence(job.record_id, job.request_id);
+        : wasRunning && recordStore.findEvidence(job.record_id, job.request_id);
       if (saved) {
         job.status = 'succeeded';
         job.result = job.result || saved;
@@ -40,6 +46,7 @@ function createJobQueue({ getStandard, mode, settings = {}, recordStore, storage
           ? '서버 재시작으로 대기열이 중단되었습니다. 자동 재실행하지 않습니다.'
           : '서버 재시작으로 작업이 중단되었습니다. 외부 호출 결과를 확인할 수 없어 자동 재실행하지 않습니다.' };
         job.status = 'interrupted';
+        if (live) toReconcile.push({ job, wasRunning });
       }
       job.completed_at = new Date().toISOString();
       saveJob(job);
@@ -205,9 +212,31 @@ function createJobQueue({ getStandard, mode, settings = {}, recordStore, storage
     return job;
   }
 
+  // live: 서버를 다시 켜기 전에 끝나지 않았던 작업 중 같은 request_id의 결과가 시트에 저장돼 있는 것을 완료로 바꿉니다.
+  // 판독 작업은 저장된 사진 설명이 있으면, 기준 확인 작업은 실행 중이었고 저장된 결과가 있으면 완료입니다.
+  // Apps Script 코드를 부르지 못하면 중단으로 남깁니다.
+  async function reconcileInterrupted() {
+    for (const { job, wasRunning } of toReconcile.splice(0)) {
+      if (job.job_type !== 'analyze' && !wasRunning) continue;
+      try {
+        const answer = await storage.call('reconcile_job', { request_id: job.request_id, record_id: job.record_id, job_type: job.job_type });
+        const saved = answer && answer.success && answer.reconciled ? (answer.draft || answer.check) : null;
+        if (!saved) continue;
+        job.status = 'succeeded';
+        job.result = job.result || saved;
+        job.error = null;
+        job.completed_at = new Date().toISOString();
+        saveJob(job);
+      } catch (error) {
+        console.error(`작업 맞춰 보기를 마치지 못했습니다(${job.job_id}): ${error.message}`);
+      }
+    }
+  }
+
   return {
     enqueue,
     enqueueAnalyze,
+    reconcileInterrupted,
     list: ({ recordId, status, jobType } = {}) => jobs.filter((job) =>
       (!recordId || job.record_id === recordId) && (!status || job.status === status)
       && (!jobType || job.job_type === jobType)).reverse(),

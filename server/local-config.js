@@ -14,7 +14,8 @@ const ALLOWED_KEYS = new Set([
   'NOTEBOOKLM_MODE',
   'NOTEBOOKLM_NOTEBOOK_ID',
   'NOTEBOOKLM_SOURCE_IDS',
-  'NOTEBOOKLM_MCP_COMMAND'
+  'NOTEBOOKLM_MCP_COMMAND',
+  'VISION_TM_ROOT'
 ]);
 const RENAMED_KEYS = {
   GEMINI_API_KEY: '설정 키 GEMINI_API_KEY는 더 이상 쓰지 않는다. 사진 판독은 OnePort를 거치므로 OnePort 키를 ONEPORT_API_KEY에 넣고 npm run gas:init을 다시 실행한다. GEMINI_API_KEY 줄은 지운다.'
@@ -160,9 +161,11 @@ function checkModes(modes) {
   return modes;
 }
 
-function describeModes(modes) {
+// geminiModel(GAS에서 물어 온 판독 모델)을 주면 Gemini가 live일 때 "Gemini live(모델)"로 보여 줍니다.
+function describeModes(modes, geminiModel) {
   const label = (mode) => (mode === 'off' ? '꺼짐' : mode);
-  return `연동 상태: 저장소 ${modes.storage === 'mock' ? '로컬 저장' : 'Google 시트'} · Gemini ${label(modes.gemini)} · NotebookLM ${label(modes.notebooklm)}`;
+  const gemini = modes.gemini === 'live' && geminiModel ? `live(${geminiModel})` : label(modes.gemini);
+  return `연동 상태: 저장소 ${modes.storage === 'mock' ? '로컬 저장' : 'Google 시트'} · Gemini ${gemini} · NotebookLM ${label(modes.notebooklm)}`;
 }
 
 module.exports = { loadLocalConfig, LocalConfigError, CONFIG_PATH, EXAMPLE_PATH, checkModes, describeModes };

@@ -930,10 +930,12 @@ function renderRecordDetail() {
   photoStep.textContent = '1. 사진';
   const aiStep = document.createElement('span');
   aiStep.textContent = '2. AI 사진 설명 (Gemini)';
+  const modelStep = document.createElement('span');
+  modelStep.textContent = '3. 모델 예측 (Teachable Machine)';
   const criteriaStep = document.createElement('span');
-  criteriaStep.textContent = '3. 관련 기준 확인 (NotebookLM)';
+  criteriaStep.textContent = '4. 관련 기준 확인 (NotebookLM)';
   const reviewStep = document.createElement('span');
-  reviewStep.textContent = '4. 내 판단 남기기';
+  reviewStep.textContent = '5. 내 판단 남기기';
   const isRisk = detail.review_summary?.queue === 'confirmed_risk';
   const isCompleted = Boolean(detail.final_review) && detail.review_summary?.queue !== 'additional_check';
   const imageCount = Number.isSafeInteger(record.image_count) && record.image_count > 0 ? record.image_count : 0;
@@ -945,26 +947,31 @@ function renderRecordDetail() {
   const staleEvidence = selectedEvidence && (selectedEvidence.input_version !== (record.version || 1) || contextChanged.after_evidence);
   // "지금 버전"의 사진 설명: 판독한 사건 정보 버전이 지금 사건 버전과 같은 설명입니다.
   const freshDraft = Boolean(detail.ai_draft) && (Number(detail.ai_draft.input_version) || 1) === (record.version || 1);
-  // 처음 열 때 단계: 사진이 없으면 1, 지금 버전의 사진 설명이 없으면 2, 지금 버전의 기준 확인 결과가 없으면 3, 아니면 4.
-  // 꺼진 연동의 단계는 건너뜁니다. 연동 상태를 받기 전에 정한 단계는 "다음" 단추를 누르기 전이면 다시 그릴 때 새로 정합니다.
+  // 처음 열 때 단계: 사진이 없으면 1, 지금 버전의 사진 설명이 없으면 2, 현재 정보 버전의 모델 예측이 없으면 3,
+  // 지금 버전의 기준 확인 결과가 없으면 4, 아니면 5. 꺼진 연동의 단계는 건너뜁니다.
+  // 연동 상태를 받기 전에 정한 단계는 "다음" 단추를 누르기 전이면 다시 그릴 때 새로 정합니다.
+  // 모델 예측은 다음 번호에서 만들므로 지금은 현재 정보 버전의 예측이 아직 없는 것으로 보고 3단계를 고릅니다.
+  const hasModelPrediction = false;
   function initialStep(evidence, stale) {
     if (imageCount === 0) return 1;
     if (state.integrationModes?.gemini !== 'off' && !freshDraft) return 2;
-    if (state.integrationModes?.notebooklm !== 'off' && (!evidence || stale)) return 3;
-    return 4;
+    if (!hasModelPrediction) return 3;
+    if (state.integrationModes?.notebooklm !== 'off' && (!evidence || stale)) return 4;
+    return 5;
   }
   let currentStep = null;
   if (!isRisk && !isCompleted) {
     currentStep = workflowStep?.recordId === record.record_id ? workflowStep.step : initialStep(selectedEvidence, staleEvidence);
   }
-  const steps = [photoStep, aiStep, criteriaStep, reviewStep];
+  const steps = [photoStep, aiStep, modelStep, criteriaStep, reviewStep];
   guideSteps.append(...steps);
   const guideMessage = document.createElement('p');
   const STEP_MESSAGES = {
     1: '먼저 확인할 사진을 등록해 주세요.',
     2: 'Gemini 사진 설명을 확인해 주세요.',
-    3: 'AI 결과를 확인했다면, NotebookLM으로 관련 기준을 찾아 사진과 비교해 주세요.',
-    4: '사진과 기준을 비교하고, 직접 확인한 판단을 남겨주세요.'
+    3: 'Teachable Machine 모델 예측을 확인해 주세요.',
+    4: 'AI 결과를 확인했다면, NotebookLM으로 관련 기준을 찾아 사진과 비교해 주세요.',
+    5: '사진과 기준을 비교하고, 직접 확인한 판단을 남겨주세요.'
   };
   function showStep(step) {
     steps.forEach((item, index) => { item.className = index === step - 1 ? 'current-step' : ''; });
@@ -1092,7 +1099,7 @@ function renderRecordDetail() {
   criteria.setAttribute('aria-labelledby', 'detail-criteria-title');
   const criteriaTitle = document.createElement('h2');
   criteriaTitle.id = 'detail-criteria-title';
-  criteriaTitle.textContent = '3. 관련 기준 확인 (NotebookLM)';
+  criteriaTitle.textContent = '4. 관련 기준 확인 (NotebookLM)';
   const jobStatus = document.createElement('div');
   jobStatus.className = 'evidence-job-status';
   jobStatus.setAttribute('role', 'status');
@@ -1159,20 +1166,21 @@ function renderRecordDetail() {
     renderEvidenceResult(record.record_id);
     const result = detail.evidence_by_standard?.[selectedStandardId];
     const needsCheck = !result || result.input_version !== (record.version || 1) || contextChanged.after_evidence;
-    // 다른 기준을 골랐을 때 그 기준의 확인이 필요하면 3단계로 옮깁니다(사진 설명 단계가 먼저면 그대로 둡니다).
-    if (initialStep(result, needsCheck) === 3) goToStep(3);
+    // 다른 기준을 골랐을 때 그 기준의 확인이 필요하면 4단계로 옮깁니다(사진 설명이나 모델 예측 단계가 먼저면 그대로 둡니다).
+    if (initialStep(result, needsCheck) === 4) goToStep(4);
   });
   updateCriteriaPreview();
   const findHint = document.createElement('p');
   findHint.className = 'detail-criteria-hint';
   findHint.textContent = '먼저 2단계 Gemini 설명을 준비해 주세요.';
+  // (모델 예측으로 기준을 찾는 조건은 다음 번호에서 모델 예측과 함께 바꿉니다.)
   findHint.hidden = freshDraft;
   const nextButton = document.createElement('button');
   nextButton.type = 'button';
   nextButton.className = 'home-button';
   nextButton.textContent = '다음: 내 판단 남기기';
   nextButton.addEventListener('click', () => {
-    goToStep(4);
+    goToStep(5);
     review.scrollIntoView({ block: 'start', behavior: 'smooth' });
     reviewLink.focus({ preventScroll: true });
   });
@@ -1227,7 +1235,7 @@ function renderRecordDetail() {
   review.setAttribute('aria-labelledby', 'detail-review-title');
   const reviewTitle = document.createElement('h2');
   reviewTitle.id = 'detail-review-title';
-  reviewTitle.textContent = '4. 내 판단 남기기';
+  reviewTitle.textContent = '5. 내 판단 남기기';
   const reviewHint = document.createElement('p');
   reviewHint.className = 'detail-criteria-hint';
   reviewHint.textContent = 'AI 결과와 기준을 참고해, 직접 확인한 판단을 기록하세요.';
@@ -1277,7 +1285,7 @@ function renderRecordDetail() {
     actionDescription.textContent = latest.description || '';
     review.append(actionTitle, actionDescription);
   }
-  // 2번 구역: 접었다 펴는 사진 설명 칸과 판독 요청 단추, 끝에는 3단계로 가는 단추를 둡니다.
+  // 2번 구역: 접었다 펴는 사진 설명 칸과 판독 요청 단추, 끝에는 3단계(모델 예측)로 가는 단추를 둡니다.
   const aiSection = document.createElement('section');
   aiSection.className = 'detail-ai';
   aiSection.setAttribute('aria-labelledby', 'detail-ai-title');
@@ -1351,14 +1359,41 @@ function renderRecordDetail() {
   const aiNextButton = document.createElement('button');
   aiNextButton.type = 'button';
   aiNextButton.className = 'home-button';
-  aiNextButton.textContent = '다음: 관련 기준 확인';
+  aiNextButton.textContent = '다음: 모델 예측 확인';
   aiNextButton.addEventListener('click', () => {
     goToStep(3);
+    modelSection.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    modelTitle.focus({ preventScroll: true });
+  });
+  aiSection.append(aiTitle, aiDetails, aiNextButton);
+
+  // 3번 구역: 모델 예측(Teachable Machine). 안내와 처음 내용만 두고, 예측 자체는 다음 번호에서 만듭니다.
+  // 끝에는 4단계(관련 기준 확인)로 가는 단추를 둡니다.
+  const modelSection = document.createElement('section');
+  modelSection.className = 'detail-model';
+  modelSection.setAttribute('aria-labelledby', 'detail-model-title');
+  const modelTitle = document.createElement('h2');
+  modelTitle.id = 'detail-model-title';
+  modelTitle.tabIndex = -1;
+  modelTitle.textContent = '3. 모델 예측 (Teachable Machine)';
+  const modelHint = document.createElement('p');
+  modelHint.className = 'detail-criteria-hint';
+  modelHint.textContent = '사진별 분류 결과를 보고 확인할 점을 살펴보세요. 적용된 모델이 없으면 모델 학습 화면에서 학습하고 적용합니다.';
+  const modelContent = document.createElement('div');
+  modelContent.className = 'detail-model-content';
+  modelContent.setAttribute('role', 'status');
+  modelContent.textContent = '적용 모델과 사진을 확인하고 있어요.';
+  const modelNextButton = document.createElement('button');
+  modelNextButton.type = 'button';
+  modelNextButton.className = 'home-button';
+  modelNextButton.textContent = '다음: 관련 기준 확인';
+  modelNextButton.addEventListener('click', () => {
+    goToStep(4);
     criteria.scrollIntoView({ block: 'start', behavior: 'smooth' });
     criteriaSelect.focus({ preventScroll: true });
   });
-  aiSection.append(aiTitle, aiDetails, aiNextButton);
-  reviewColumn.append(aiSection, criteria, review);
+  modelSection.append(modelTitle, modelHint, modelContent, modelNextButton);
+  reviewColumn.append(aiSection, modelSection, criteria, review);
   workArea.append(photos, reviewColumn);
 
   const historyDetails = document.createElement('details');
@@ -1788,7 +1823,7 @@ async function refreshAiResult(recordId) {
   }
 }
 
-// 확인 순서 줄과 2·3·4번 구역만 새로 그립니다. 그때 보이던 단계는 그대로 둡니다.
+// 확인 순서 줄과 2·3·4·5번 구역만 새로 그립니다. 그때 보이던 단계는 그대로 둡니다.
 function refreshDetailReviewPane(recordId) {
   const section = app.querySelector('.record-detail-section');
   if (!section || state.recordDetail?.record?.record_id !== recordId) return;
@@ -2853,6 +2888,7 @@ function render() {
               <a class="home-button" href="#records/new">사진 등록</a>
               <a class="home-button" href="#records">전체 사건</a>
               <a class="home-button" href="#training">모델 학습</a>
+              <span class="home-model-status" role="status" aria-live="polite"></span>
             </div>
           </div>
           <div class="review-filter">
@@ -2891,6 +2927,7 @@ function render() {
     renderReviewCards();
     renderRecentRecords();
     renderHomeRepositoryImages();
+    renderHomeModelStatus(app.querySelector('.home-model-status'));
     app.querySelector('.review-filter-button').addEventListener('click', () => {
       state.reviewFilterActive = !state.reviewFilterActive;
       renderReviewFilter();

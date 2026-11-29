@@ -1,0 +1,1 @@
+{"tfjsVersion":"1.7.4","tmVersion":"2.4.19","packageVersion":"0.8.4-alpha2","packageName":"@teachablemachine/image","timeStamp":"2026-11-29T06:53:35.459Z","userMetadata":{},"modelName":"tm-my-image-model","labels":["정상","찌그러짐","찢어짐","오염","라벨 누락","마개 누락"],"imageSize":224}

@@ -291,6 +291,15 @@ h1 {
   gap: 10px;
 }
 
+.home-model-status {
+  color: #4a5f56;
+  font-size: 14px;
+}
+
+.home-model-status:empty {
+  display: none;
+}
+
 .button-link {
   display: inline-flex;
   align-items: center;
@@ -586,6 +595,7 @@ h1 {
 }
 
 .detail-ai,
+.detail-model,
 .detail-criteria,
 .detail-review {
   min-height: 220px;
@@ -594,11 +604,13 @@ h1 {
   border-radius: 9px;
 }
 
-.detail-ai {
+.detail-ai,
+.detail-model {
   min-height: 0;
 }
 
 .detail-ai h2,
+.detail-model h2,
 .detail-criteria h2,
 .detail-review h2 {
   margin: 0;
@@ -606,7 +618,13 @@ h1 {
   font-size: 18px;
 }
 
+.detail-model-content {
+  margin: 14px 0 0;
+  color: #29483d;
+}
+
 .detail-ai .home-button,
+.detail-model .home-button,
 .detail-criteria .home-button {
   margin-top: 20px;
 }
@@ -1797,9 +1815,98 @@ h1 {
   justify-self: start;
 }
 
-.training-start:disabled {
+.training-start:disabled,
+.training-stop:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.training-stop {
+  justify-self: start;
+}
+
+.training-version {
+  display: grid;
+  gap: 10px;
+  padding: 16px;
+  background: #fff;
+  border: 1px solid #e1e9e5;
+  border-radius: 8px;
+}
+
+.training-version h3 {
+  margin: 0;
+  color: #29483d;
+  font-size: 17px;
+}
+
+.training-version-info,
+.training-version-result {
+  margin: 0;
+  color: #4a5f56;
+  font-size: 14px;
+}
+
+.training-version-result {
+  color: #1f6f5c;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.training-matrix-wrap {
+  overflow-x: auto;
+}
+
+.training-matrix-wrap:focus-visible {
+  outline: 3px solid #d19a3d;
+  outline-offset: 2px;
+}
+
+.training-matrix {
+  border-collapse: collapse;
+  font-size: 14px;
+}
+
+.training-matrix caption {
+  padding-bottom: 6px;
+  color: #29483d;
+  font-weight: 600;
+  text-align: left;
+}
+
+.training-matrix th,
+.training-matrix td {
+  min-width: 56px;
+  padding: 6px 10px;
+  border: 1px solid #e1e9e5;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.training-matrix thead th,
+.training-matrix tbody th {
+  color: #29483d;
+  background: #f2f7f4;
+  font-weight: 600;
+}
+
+.training-matrix tbody th {
+  text-align: left;
+}
+
+.training-matrix-hit {
+  color: #1f6f5c;
+  background: #e6f3ed;
+  font-weight: 700;
+}
+
+.training-version-list {
+  display: grid;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding-left: 20px;
+  color: #29483d;
+  font-size: 14px;
 }
 
 .training-settings summary {

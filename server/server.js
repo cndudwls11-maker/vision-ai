@@ -231,7 +231,22 @@ const recordStore = createRecordStore();
 // 모델 학습 자료는 설정 키 VISION_TM_ROOT 폴더(비어 있으면 runtime/teachable)에 저장하고 /api/tm/ 주소로 돌려줍니다.
 const teachableCatalog = createTeachableCatalog();
 const teachableStore = createTeachableStore({ root: resolveTmRoot(localConfig.settings.VISION_TM_ROOT), catalog: teachableCatalog });
-const handleTeachable = createTeachableRoutes({ store: teachableStore, catalog: teachableCatalog, readJsonBody });
+// 사건별 모델 예측을 저장할 때 사건이 있는지는 지금 저장 방식의 get_record로 확인합니다(없으면 null).
+const handleTeachable = createTeachableRoutes({
+  store: teachableStore,
+  catalog: teachableCatalog,
+  readJsonBody,
+  findRecord: async (recordId) => {
+    const detail = await storage.call('get_record', { record_id: recordId });
+    if (!detail || !detail.success || !detail.record) return null;
+    return {
+      record_id: detail.record.record_id,
+      category: detail.record.category,
+      version: detail.record.version,
+      image_count: detail.record.image_count
+    };
+  }
+});
 // 저장소 스위치 하나로 고릅니다. live는 같은 동작 이름 그대로 Apps Script 코드에 보내고, mock은 이 PC 파일을 씁니다.
 // mock이면 GAS_WEBAPP_URL에 값이 있어도 Apps Script 코드를 부르지 않습니다.
 const storage = storageMode === 'live'
@@ -549,7 +564,14 @@ const server = http.createServer((request, response) => {
     const recordMatch = pathname.match(/^\/api\/records\/([^/]+)$/);
     if (recordMatch && request.method === 'GET') {
       callStorage(sendJson, 'get_record', { record_id: recordMatch[1] }, (result) => {
-        sendJson({ ...result, evidence_by_standard: evidenceByStandard(recordMatch[1], result.evidence_check) });
+        // 사건 상세 답에는 이 사건의 모델 예측 목록(tm_predictions)도 담습니다. 읽지 못하면 빈 목록으로 둡니다.
+        let tmPredictions = [];
+        try {
+          tmPredictions = teachableStore.listPredictions(recordMatch[1]);
+        } catch {
+          tmPredictions = [];
+        }
+        sendJson({ ...result, evidence_by_standard: evidenceByStandard(recordMatch[1], result.evidence_check), tm_predictions: tmPredictions });
       });
       return;
     }
